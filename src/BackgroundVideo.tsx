@@ -21,6 +21,9 @@ export default function BackgroundVideo() {
     let frame = 0
     let tailTimer = 0
     let restartTimer = 0
+    let bufferTimer = 0
+    let usingFallback = false
+    let stalls = 0
     fadingOutRef.current = false
 
     const fadeTo = (target: 0 | 1) => {
@@ -53,6 +56,7 @@ export default function BackgroundVideo() {
     }
 
     const onPlaying = () => {
+      window.clearTimeout(bufferTimer)
       setBlocked(false)
       if (!started && !fadingOutRef.current) {
         started = true
@@ -64,9 +68,34 @@ export default function BackgroundVideo() {
     const play = () => {
       video.play().catch((error: unknown) => {
         if (!disposed && error instanceof DOMException && error.name === 'NotAllowedError') {
+          window.clearTimeout(bufferTimer)
           setBlocked(true)
         }
       })
+    }
+
+    // A slow connection can stall the full-resolution video. Switch once,
+    // retaining the same scene and the same loop behavior.
+    const useSmallerClip = () => {
+      if (disposed || usingFallback) return
+      usingFallback = true
+      window.clearTimeout(bufferTimer)
+      window.clearTimeout(tailTimer)
+      window.clearTimeout(restartTimer)
+      window.cancelAnimationFrame(frame)
+      started = false
+      fadingOutRef.current = false
+      if (stillRef.current) stillRef.current.hidden = false
+      video.style.opacity = '0'
+      video.src = '/functions/low-bandwidth.mp4'
+      play()
+    }
+
+    const onWaiting = () => {
+      if (usingFallback || !started || video.seeking) return
+      window.clearTimeout(bufferTimer)
+      if (++stalls >= 3) useSmallerClip()
+      else bufferTimer = window.setTimeout(useSmallerClip, 2500)
     }
 
     const onEnded = () => {
@@ -82,6 +111,9 @@ export default function BackgroundVideo() {
     }
 
     video.addEventListener('playing', onPlaying)
+    video.addEventListener('waiting', onWaiting)
+    video.addEventListener('error', useSmallerClip)
+    bufferTimer = window.setTimeout(useSmallerClip, 6000)
     video.addEventListener('timeupdate', checkTail)
     video.addEventListener('ended', onEnded)
     if (!video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) onPlaying()
@@ -90,6 +122,9 @@ export default function BackgroundVideo() {
     return () => {
       disposed = true
       video.removeEventListener('playing', onPlaying)
+      video.removeEventListener('waiting', onWaiting)
+      video.removeEventListener('error', useSmallerClip)
+      window.clearTimeout(bufferTimer)
       video.removeEventListener('timeupdate', checkTail)
       video.removeEventListener('ended', onEnded)
       window.clearTimeout(tailTimer)
